@@ -1,3 +1,27 @@
+@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+body {
+  background: #0b1d2e;
+}
+
+/* Reskin dos controles do Leaflet para a estética blueprint (fundo escuro). */
+.leaflet-bar a {
+  background-color: #12283c;
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.15) !important;
+}
+.leaflet-bar a:hover {
+  background-color: #1a3650;
+  color: #ff6b35;
+}
+.leaflet-control-attribution {
+  background: rgba(11, 29, 46, 0.75) !important;
+  color: rgba(255, 255, 255, 0.5) !important;
+}
+.leaflet-control-attribution a {
+  color: rgba(255, 255, 255, 0.7) !important;
+}

@@ -1,9 +1,12 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Calculator, Building2, MapPin, Layers, Save, Trash2, Plus,
   ArrowLeft, LogIn, Ruler, HardHat, ChevronRight, X, FolderOpen,
-  Loader2, AlertTriangle
+  Loader2, AlertTriangle, Store, Crosshair, Info
 } from "lucide-react";
+import { ESTADOS, FONTE, ATUALIZADO_EM } from "./data/regioes.js";
+import { buscarLojasProximas } from "./lib/overpass.js";
+import MapaLocalizacao from "./components/MapaLocalizacao.jsx";
 
 /* ------------------------------------------------------------------ */
 /* DADOS DE REFERÊNCIA (estimativas de mercado — ajuste conforme sua  */
@@ -23,23 +26,6 @@ const MATERIAIS = {
   concreto:   { label: "Concreto armado",        mult: 1.15, desc: "Estrutura robusta, vãos maiores" },
   steel:      { label: "Steel Frame",            mult: 0.90, desc: "Estrutura metálica leve, obra rápida" },
   wood:       { label: "Wood Frame",              mult: 0.80, desc: "Estrutura de madeira, obra rápida" },
-};
-
-const ESTADOS = {
-  AC: { label: "Acre", mult: 0.90 }, AL: { label: "Alagoas", mult: 0.85 },
-  AP: { label: "Amapá", mult: 0.92 }, AM: { label: "Amazonas", mult: 0.93 },
-  BA: { label: "Bahia", mult: 0.92 }, CE: { label: "Ceará", mult: 0.88 },
-  DF: { label: "Distrito Federal", mult: 1.10 }, ES: { label: "Espírito Santo", mult: 1.00 },
-  GO: { label: "Goiás", mult: 0.95 }, MA: { label: "Maranhão", mult: 0.84 },
-  MT: { label: "Mato Grosso", mult: 0.94 }, MS: { label: "Mato Grosso do Sul", mult: 0.95 },
-  MG: { label: "Minas Gerais", mult: 0.98 }, PA: { label: "Pará", mult: 0.90 },
-  PB: { label: "Paraíba", mult: 0.85 }, PR: { label: "Paraná", mult: 1.02 },
-  PE: { label: "Pernambuco", mult: 0.90 }, PI: { label: "Piauí", mult: 0.84 },
-  RJ: { label: "Rio de Janeiro", mult: 1.12 }, RN: { label: "Rio Grande do Norte", mult: 0.86 },
-  RS: { label: "Rio Grande do Sul", mult: 1.05 }, RO: { label: "Rondônia", mult: 0.89 },
-  RR: { label: "Roraima", mult: 0.93 }, SC: { label: "Santa Catarina", mult: 1.08 },
-  SP: { label: "São Paulo", mult: 1.15 }, SE: { label: "Sergipe", mult: 0.85 },
-  TO: { label: "Tocantins", mult: 0.87 },
 };
 
 const CATEGORIAS = [
@@ -72,18 +58,25 @@ function calcular({ area, padrao, material, estado }) {
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 /* ------------------------------------------------------------------ */
-/* UI — estilo "planta de engenharia": azul projeto + papel concreto  */
+/* UI — estilo "planta de engenharia": uma única folha azul-blueprint */
+/* (#0b1d2e) do login ao resultado, com painéis translúcidos, cantos  */
+/* de canto marcados em laranja e rótulos em mono, como anotações de  */
+/* prancheta técnica.                                                 */
 /* ------------------------------------------------------------------ */
 
-const Blueprint = ({ className = "" }) => (
-  <svg className={className} width="0" height="0">
-    <defs>
-      <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
-        <path d="M 24 0 L 0 0 0 24" fill="none" stroke="currentColor" strokeWidth="0.5" />
-      </pattern>
-    </defs>
-  </svg>
-);
+const BLUEPRINT_BG = {
+  backgroundColor: "#0b1d2e",
+  backgroundImage:
+    "linear-gradient(rgba(255,255,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.06) 1px, transparent 1px)",
+  backgroundSize: "28px 28px",
+};
+
+const INPUT_CLS =
+  "w-full px-3 py-2.5 border-2 border-white/15 focus:border-[#ff6b35] outline-none bg-white/5 text-white placeholder:text-white/30 transition-colors";
+const BTN_PRIMARY =
+  "flex items-center justify-center gap-2 bg-[#ff6b35] text-white font-semibold hover:bg-[#e5541f] transition-colors";
+const BTN_SECONDARY =
+  "flex items-center gap-1.5 text-xs font-semibold bg-white/5 border border-white/15 text-white px-3 py-2 hover:border-[#ff6b35] hover:text-[#ff6b35] transition-colors disabled:opacity-50";
 
 function Corner({ pos }) {
   const posClass = {
@@ -92,12 +85,12 @@ function Corner({ pos }) {
     bl: "bottom-1 left-1 border-b-2 border-l-2",
     br: "bottom-1 right-1 border-b-2 border-r-2",
   }[pos];
-  return <span className={`absolute w-3 h-3 ${posClass} border-[var(--accent)]/60`} />;
+  return <span className={`absolute w-3 h-3 ${posClass} border-[#ff6b35]/60`} />;
 }
 
 function Panel({ children, className = "" }) {
   return (
-    <div className={`relative bg-[var(--paper)] border border-[var(--ink)]/15 ${className}`}>
+    <div className={`relative bg-white/[0.04] border border-white/15 ${className}`}>
       <Corner pos="tl" /><Corner pos="tr" /><Corner pos="bl" /><Corner pos="br" />
       {children}
     </div>
@@ -114,7 +107,12 @@ export default function App() {
   const [current, setCurrent] = useState(null); // projeto sendo visto/editado
   const [formState, setFormState] = useState({
     nome: "", area: "", padrao: "medio", material: "alvenaria", estado: "SP",
+    lat: ESTADOS.SP.lat, lng: ESTADOS.SP.lng, raioKm: 5,
   });
+  const [lojas, setLojas] = useState([]);
+  const [lojasLoading, setLojasLoading] = useState(false);
+  const [lojasError, setLojasError] = useState("");
+  const buscaLojasRef = useRef(null);
 
   const loadProjects = useCallback(async () => {
     setLoading(true);
@@ -177,18 +175,31 @@ export default function App() {
   }
 
   function openNewForm() {
-    setFormState({ nome: "", area: "", padrao: "medio", material: "alvenaria", estado: "SP" });
+    setFormState({
+      nome: "", area: "", padrao: "medio", material: "alvenaria", estado: "SP",
+      lat: ESTADOS.SP.lat, lng: ESTADOS.SP.lng, raioKm: 5,
+    });
+    setLojas([]);
+    setLojasError("");
     setCurrent(null);
     setStage("form");
   }
 
   function openEditForm(proj) {
+    const estadoRef = ESTADOS[proj.estado];
     setFormState({
       nome: proj.nome, area: String(proj.area), padrao: proj.padrao,
       material: proj.material, estado: proj.estado,
+      lat: proj.lat ?? estadoRef.lat, lng: proj.lng ?? estadoRef.lng, raioKm: proj.raioKm ?? 5,
     });
+    setLojas([]);
+    setLojasError("");
     setCurrent(proj);
     setStage("form");
+  }
+
+  function handleEstadoChange(uf) {
+    setFormState((s) => ({ ...s, estado: uf, lat: ESTADOS[uf].lat, lng: ESTADOS[uf].lng }));
   }
 
   async function handleSaveProject(e) {
@@ -203,6 +214,9 @@ export default function App() {
       padrao: formState.padrao,
       material: formState.material,
       estado: formState.estado,
+      lat: formState.lat,
+      lng: formState.lng,
+      raioKm: formState.raioKm,
       createdAt: current?.createdAt || Date.now(),
     };
     try {
@@ -213,6 +227,44 @@ export default function App() {
     }
     setCurrent(proj);
     setStage("result");
+  }
+
+  useEffect(() => {
+    if (stage === "result") {
+      setLojas([]);
+      setLojasError("");
+    }
+  }, [current, stage]);
+
+  function handleUsarMinhaLocalizacao() {
+    if (!navigator.geolocation) {
+      setError("Geolocalização não disponível neste navegador.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setFormState((s) => ({ ...s, lat: pos.coords.latitude, lng: pos.coords.longitude }));
+      },
+      () => setError("Não foi possível obter sua localização.")
+    );
+  }
+
+  async function handleBuscarLojas(lat, lng, raioKm) {
+    buscaLojasRef.current?.abort();
+    const controller = new AbortController();
+    buscaLojasRef.current = controller;
+    setLojasLoading(true);
+    setLojasError("");
+    try {
+      const resultado = await buscarLojasProximas(lat, lng, raioKm * 1000, controller.signal);
+      setLojas(resultado);
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        setLojasError("Não foi possível buscar lojas próximas agora. Tente novamente.");
+      }
+    } finally {
+      setLojasLoading(false);
+    }
   }
 
   async function handleDelete(id) {
@@ -236,23 +288,12 @@ export default function App() {
     return (
       <div
         className="min-h-screen flex items-center justify-center p-6 relative overflow-hidden"
-        style={{
-          background: "#0b1d2e",
-          backgroundImage:
-            "linear-gradient(rgba(255,255,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.06) 1px, transparent 1px)",
-          backgroundSize: "28px 28px",
-        }}
+        style={BLUEPRINT_BG}
       >
-        <style>{`
-          @import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap');
-        `}</style>
         <div className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-orange-500/10 blur-3xl" />
         <div className="absolute bottom-0 left-0 w-72 h-72 rounded-full bg-sky-400/10 blur-3xl" />
 
-        <div
-          className="relative w-full max-w-sm p-8 backdrop-blur-sm bg-white/[0.04] border border-white/15"
-          style={{ ["--accent"]: "#ff6b35" }}
-        >
+        <div className="relative w-full max-w-sm p-8 backdrop-blur-sm bg-white/[0.04] border border-white/15">
           <Corner pos="tl" /><Corner pos="tr" /><Corner pos="bl" /><Corner pos="br" />
           <div className="flex items-center gap-2 mb-1" style={{ color: "#ff6b35" }}>
             <HardHat className="w-5 h-5" style={{ color: "#ff6b35" }} />
@@ -279,11 +320,11 @@ export default function App() {
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
               placeholder="ex.: Alanne"
-              className="w-full px-4 py-3 border-2 border-white/20 focus:border-[#ff6b35] outline-none bg-white/95 text-[#0b1d2e] transition-colors"
+              className={INPUT_CLS}
             />
             <button
               type="submit"
-              className="w-full flex items-center justify-center gap-2 bg-[#ff6b35] text-white font-semibold py-3 hover:bg-white hover:text-[#0b1d2e] transition-colors"
+              className={`w-full py-3 ${BTN_PRIMARY}`}
               style={{ fontFamily: "'Oswald', sans-serif", letterSpacing: "0.05em" }}
             >
               <LogIn className="w-4 h-4" /> ENTRAR NO PROJETO
@@ -299,7 +340,7 @@ export default function App() {
   }
 
   const headerBar = (
-    <header className="sticky top-0 z-10 bg-[#0b1d2e] text-white px-5 py-4 flex items-center justify-between shadow-lg">
+    <header className="sticky top-0 z-10 bg-[#0b1d2e] text-white px-5 py-4 flex items-center justify-between border-b border-white/10">
       <div className="flex items-center gap-2">
         <HardHat className="w-5 h-5 text-[#ff6b35]" />
         <span className="font-bold tracking-wide" style={{ fontFamily: "'Oswald', sans-serif" }}>
@@ -316,23 +357,22 @@ export default function App() {
   /* -------------------------- DASHBOARD -------------------------- */
   if (stage === "dashboard") {
     return (
-      <div className="min-h-screen bg-[#f0ede4]" style={{ ["--accent"]: "#ff6b35", ["--paper"]: "#f0ede4", ["--ink"]: "#0b1d2e" }}>
-        <style>{`@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap');`}</style>
+      <div className="min-h-screen" style={BLUEPRINT_BG}>
         {headerBar}
 
         <main className="max-w-3xl mx-auto p-5">
           <div className="flex items-center justify-between mb-5">
             <div>
-              <h2 className="text-xl font-bold text-[#0b1d2e]" style={{ fontFamily: "'Oswald', sans-serif" }}>
+              <h2 className="text-xl font-bold text-white" style={{ fontFamily: "'Oswald', sans-serif" }}>
                 SEUS ORÇAMENTOS
               </h2>
-              <p className="text-sm text-[#0b1d2e]/55">
+              <p className="text-sm text-white/55">
                 {projects.length} projeto{projects.length !== 1 ? "s" : ""} salvo{projects.length !== 1 ? "s" : ""}
               </p>
             </div>
             <button
               onClick={openNewForm}
-              className="flex items-center gap-2 bg-[#ff6b35] text-white font-semibold px-4 py-2.5 hover:bg-[#e5541f] transition-colors"
+              className={`px-4 py-2.5 ${BTN_PRIMARY}`}
               style={{ fontFamily: "'Oswald', sans-serif" }}
             >
               <Plus className="w-4 h-4" /> NOVO
@@ -340,19 +380,19 @@ export default function App() {
           </div>
 
           {error && (
-            <div className="mb-4 flex items-center gap-2 text-sm text-red-700 bg-red-50 border border-red-200 px-3 py-2">
+            <div className="mb-4 flex items-center gap-2 text-sm text-red-300 bg-red-500/10 border border-red-500/30 px-3 py-2">
               <AlertTriangle className="w-4 h-4" /> {error}
             </div>
           )}
 
           {loading ? (
-            <div className="flex items-center gap-2 text-[#0b1d2e]/50 py-10 justify-center">
+            <div className="flex items-center gap-2 text-white/50 py-10 justify-center">
               <Loader2 className="w-5 h-5 animate-spin" /> Carregando...
             </div>
           ) : projects.length === 0 ? (
             <Panel className="p-10 text-center">
-              <FolderOpen className="w-10 h-10 mx-auto text-[#0b1d2e]/25 mb-3" />
-              <p className="text-[#0b1d2e]/60 mb-4">Nenhum orçamento salvo ainda.</p>
+              <FolderOpen className="w-10 h-10 mx-auto text-white/25 mb-3" />
+              <p className="text-white/60 mb-4">Nenhum orçamento salvo ainda.</p>
               <button
                 onClick={openNewForm}
                 className="inline-flex items-center gap-2 text-[#ff6b35] font-semibold underline"
@@ -371,22 +411,22 @@ export default function App() {
                     onClick={() => { setCurrent(p); setStage("result"); }}
                   >
                     <div className="min-w-0">
-                      <p className="font-semibold text-[#0b1d2e] truncate">{p.nome}</p>
-                      <p className="text-xs text-[#0b1d2e]/55 flex items-center gap-3 mt-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                      <p className="font-semibold text-white truncate">{p.nome}</p>
+                      <p className="text-xs text-white/55 flex items-center gap-3 mt-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                         <span className="flex items-center gap-1"><Ruler className="w-3 h-3" />{p.area} m²</span>
                         <span className="flex items-center gap-1"><MapPin className="w-3 h-3" />{p.estado}</span>
                         <span className="flex items-center gap-1"><Layers className="w-3 h-3" />{PADROES[p.padrao]?.label}</span>
                       </p>
                     </div>
                     <div className="text-right flex-shrink-0">
-                      <p className="font-bold text-[#0b1d2e]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                      <p className="font-bold text-white" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                         {fmtBRL(total)}
                       </p>
-                      <p className="text-[11px] text-[#0b1d2e]/45">{fmtBRL(precoM2)}/m²</p>
+                      <p className="text-[11px] text-white/45">{fmtBRL(precoM2)}/m²</p>
                     </div>
                     <button
                       onClick={(e) => { e.stopPropagation(); handleDelete(p.id); }}
-                      className="text-[#0b1d2e]/30 hover:text-red-600 transition-colors flex-shrink-0"
+                      className="text-white/30 hover:text-red-400 transition-colors flex-shrink-0"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -403,39 +443,38 @@ export default function App() {
   /* ---------------------------- FORM ---------------------------- */
   if (stage === "form") {
     return (
-      <div className="min-h-screen bg-[#f0ede4]" style={{ ["--accent"]: "#ff6b35", ["--paper"]: "#ffffff", ["--ink"]: "#0b1d2e" }}>
-        <style>{`@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap');`}</style>
+      <div className="min-h-screen" style={BLUEPRINT_BG}>
         {headerBar}
         <main className="max-w-lg mx-auto p-5">
           <button
             onClick={() => setStage("dashboard")}
-            className="flex items-center gap-1 text-sm text-[#0b1d2e]/60 hover:text-[#ff6b35] mb-4"
+            className="flex items-center gap-1 text-sm text-white/60 hover:text-[#ff6b35] mb-4"
           >
             <ArrowLeft className="w-4 h-4" /> voltar
           </button>
 
           <Panel className="p-6">
-            <h2 className="text-xl font-bold text-[#0b1d2e] mb-5 flex items-center gap-2" style={{ fontFamily: "'Oswald', sans-serif" }}>
+            <h2 className="text-xl font-bold text-white mb-5 flex items-center gap-2" style={{ fontFamily: "'Oswald', sans-serif" }}>
               <Calculator className="w-5 h-5 text-[#ff6b35]" />
               {current ? "EDITAR ORÇAMENTO" : "NOVO ORÇAMENTO"}
             </h2>
 
             <form onSubmit={handleSaveProject} className="space-y-5">
               <div>
-                <label className="block text-xs font-semibold text-[#0b1d2e]/70 mb-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                <label className="block text-xs font-semibold text-white/70 mb-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                   NOME DO PROJETO
                 </label>
                 <input
                   value={formState.nome}
                   onChange={(e) => setFormState((s) => ({ ...s, nome: e.target.value }))}
                   placeholder="ex.: Casa térrea 120m²"
-                  className="w-full px-3 py-2.5 border-2 border-[#0b1d2e]/15 focus:border-[#ff6b35] outline-none transition-colors"
+                  className={INPUT_CLS}
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#0b1d2e]/70 mb-1 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                <label className="block text-xs font-semibold text-white/70 mb-1 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                   <Ruler className="w-3 h-3" /> ÁREA CONSTRUÍDA (m²)
                 </label>
                 <input
@@ -445,13 +484,13 @@ export default function App() {
                   value={formState.area}
                   onChange={(e) => setFormState((s) => ({ ...s, area: e.target.value }))}
                   placeholder="ex.: 120"
-                  className="w-full px-3 py-2.5 border-2 border-[#0b1d2e]/15 focus:border-[#ff6b35] outline-none transition-colors"
+                  className={INPUT_CLS}
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#0b1d2e]/70 mb-1.5 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                <label className="block text-xs font-semibold text-white/70 mb-1.5 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                   <Layers className="w-3 h-3" /> PADRÃO DE ACABAMENTO
                 </label>
                 <div className="grid grid-cols-2 gap-2">
@@ -462,52 +501,95 @@ export default function App() {
                       onClick={() => setFormState((s) => ({ ...s, padrao: key }))}
                       className={`text-left p-3 border-2 transition-colors ${
                         formState.padrao === key
-                          ? "border-[#ff6b35] bg-[#ff6b35]/5"
-                          : "border-[#0b1d2e]/12 hover:border-[#0b1d2e]/30"
+                          ? "border-[#ff6b35] bg-[#ff6b35]/10"
+                          : "border-white/12 hover:border-white/30"
                       }`}
                     >
-                      <p className="font-semibold text-sm text-[#0b1d2e]">{p.label}</p>
-                      <p className="text-[11px] text-[#0b1d2e]/55">{fmtBRL(p.valor)}/m²</p>
+                      <p className="font-semibold text-sm text-white">{p.label}</p>
+                      <p className="text-[11px] text-white/55">{fmtBRL(p.valor)}/m²</p>
                     </button>
                   ))}
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#0b1d2e]/70 mb-1.5 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                <label className="block text-xs font-semibold text-white/70 mb-1.5 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                   <Building2 className="w-3 h-3" /> SISTEMA CONSTRUTIVO
                 </label>
                 <select
                   value={formState.material}
                   onChange={(e) => setFormState((s) => ({ ...s, material: e.target.value }))}
-                  className="w-full px-3 py-2.5 border-2 border-[#0b1d2e]/15 focus:border-[#ff6b35] outline-none bg-white transition-colors"
+                  className={INPUT_CLS}
                 >
                   {Object.entries(MATERIAIS).map(([key, m]) => (
-                    <option key={key} value={key}>{m.label} — {m.desc}</option>
+                    <option key={key} value={key} className="bg-[#12283c] text-white">{m.label} — {m.desc}</option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#0b1d2e]/70 mb-1.5 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                <label className="block text-xs font-semibold text-white/70 mb-1.5 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                   <MapPin className="w-3 h-3" /> ESTADO DA OBRA
                 </label>
                 <select
                   value={formState.estado}
-                  onChange={(e) => setFormState((s) => ({ ...s, estado: e.target.value }))}
-                  className="w-full px-3 py-2.5 border-2 border-[#0b1d2e]/15 focus:border-[#ff6b35] outline-none bg-white transition-colors"
+                  onChange={(e) => handleEstadoChange(e.target.value)}
+                  className={INPUT_CLS}
                 >
                   {Object.entries(ESTADOS)
                     .sort((a, b) => a[1].label.localeCompare(b[1].label))
                     .map(([key, e]) => (
-                      <option key={key} value={key}>{e.label}</option>
+                      <option key={key} value={key} className="bg-[#12283c] text-white">{e.label}</option>
                     ))}
                 </select>
+                <p className="mt-1.5 text-[11px] text-white/40 flex items-start gap-1">
+                  <Info className="w-3 h-3 mt-0.5 flex-shrink-0" />
+                  {FONTE} Última revisão: {ATUALIZADO_EM}.
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-semibold text-white/70 flex items-center gap-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                    <MapPin className="w-3 h-3" /> LOCALIZAÇÃO DA OBRA (opcional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleUsarMinhaLocalizacao}
+                    className="flex items-center gap-1 text-[11px] font-semibold text-[#ff6b35] hover:underline"
+                  >
+                    <Crosshair className="w-3 h-3" /> usar minha localização
+                  </button>
+                </div>
+                <p className="text-[11px] text-white/50 mb-2">
+                  Clique no mapa ou arraste o marcador para posicionar a obra. Isso habilita a
+                  busca de lojas de material de construção próximas no resultado.
+                </p>
+                <MapaLocalizacao
+                  lat={formState.lat}
+                  lng={formState.lng}
+                  raioKm={formState.raioKm}
+                  onSelecionar={(lat, lng) => setFormState((s) => ({ ...s, lat, lng }))}
+                />
+                <div className="mt-2 flex items-center gap-3">
+                  <label className="text-[11px] text-white/60 whitespace-nowrap" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                    RAIO: {formState.raioKm} km
+                  </label>
+                  <input
+                    type="range"
+                    min="1"
+                    max="15"
+                    step="1"
+                    value={formState.raioKm}
+                    onChange={(e) => setFormState((s) => ({ ...s, raioKm: Number(e.target.value) }))}
+                    className="flex-1 accent-[#ff6b35]"
+                  />
+                </div>
               </div>
 
               <button
                 type="submit"
-                className="w-full flex items-center justify-center gap-2 bg-[#0b1d2e] text-white font-semibold py-3.5 hover:bg-[#ff6b35] transition-colors"
+                className={`w-full py-3.5 ${BTN_PRIMARY}`}
                 style={{ fontFamily: "'Oswald', sans-serif", letterSpacing: "0.05em" }}
               >
                 <Save className="w-4 h-4" /> CALCULAR E SALVAR
@@ -524,20 +606,19 @@ export default function App() {
     const { precoM2, total, breakdown } = calcular(current);
     const maxVal = Math.max(...breakdown.map((b) => b.valor));
     return (
-      <div className="min-h-screen bg-[#f0ede4]" style={{ ["--accent"]: "#ff6b35", ["--paper"]: "#ffffff", ["--ink"]: "#0b1d2e" }}>
-        <style>{`@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap');`}</style>
+      <div className="min-h-screen" style={BLUEPRINT_BG}>
         {headerBar}
         <main className="max-w-2xl mx-auto p-5">
           <div className="flex items-center justify-between mb-4">
             <button
               onClick={() => setStage("dashboard")}
-              className="flex items-center gap-1 text-sm text-[#0b1d2e]/60 hover:text-[#ff6b35]"
+              className="flex items-center gap-1 text-sm text-white/60 hover:text-[#ff6b35]"
             >
               <ArrowLeft className="w-4 h-4" /> voltar
             </button>
             <div className="flex gap-3 text-sm">
-              <button onClick={() => openEditForm(current)} className="text-[#0b1d2e]/60 hover:text-[#ff6b35] font-medium">editar</button>
-              <button onClick={() => { handleDelete(current.id); setStage("dashboard"); }} className="text-[#0b1d2e]/60 hover:text-red-600 font-medium">excluir</button>
+              <button onClick={() => openEditForm(current)} className="text-white/60 hover:text-[#ff6b35] font-medium">editar</button>
+              <button onClick={() => { handleDelete(current.id); setStage("dashboard"); }} className="text-white/60 hover:text-red-400 font-medium">excluir</button>
             </div>
           </div>
 
@@ -545,38 +626,38 @@ export default function App() {
             <p className="text-xs tracking-widest text-[#ff6b35] font-semibold mb-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
               ESTIMATIVA DE CUSTO
             </p>
-            <h2 className="text-2xl font-bold text-[#0b1d2e] mb-4" style={{ fontFamily: "'Oswald', sans-serif" }}>
+            <h2 className="text-2xl font-bold text-white mb-4" style={{ fontFamily: "'Oswald', sans-serif" }}>
               {current.nome}
             </h2>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5 text-sm">
-              <div className="border border-[#0b1d2e]/10 p-3">
-                <p className="text-[#0b1d2e]/45 text-[11px]">ÁREA</p>
-                <p className="font-semibold text-[#0b1d2e]">{current.area} m²</p>
+              <div className="border border-white/10 p-3">
+                <p className="text-white/45 text-[11px]">ÁREA</p>
+                <p className="font-semibold text-white">{current.area} m²</p>
               </div>
-              <div className="border border-[#0b1d2e]/10 p-3">
-                <p className="text-[#0b1d2e]/45 text-[11px]">PADRÃO</p>
-                <p className="font-semibold text-[#0b1d2e]">{PADROES[current.padrao].label}</p>
+              <div className="border border-white/10 p-3">
+                <p className="text-white/45 text-[11px]">PADRÃO</p>
+                <p className="font-semibold text-white">{PADROES[current.padrao].label}</p>
               </div>
-              <div className="border border-[#0b1d2e]/10 p-3">
-                <p className="text-[#0b1d2e]/45 text-[11px]">SISTEMA</p>
-                <p className="font-semibold text-[#0b1d2e]">{MATERIAIS[current.material].label}</p>
+              <div className="border border-white/10 p-3">
+                <p className="text-white/45 text-[11px]">SISTEMA</p>
+                <p className="font-semibold text-white">{MATERIAIS[current.material].label}</p>
               </div>
-              <div className="border border-[#0b1d2e]/10 p-3">
-                <p className="text-[#0b1d2e]/45 text-[11px]">ESTADO</p>
-                <p className="font-semibold text-[#0b1d2e]">{ESTADOS[current.estado].label}</p>
+              <div className="border border-white/10 p-3">
+                <p className="text-white/45 text-[11px]">ESTADO</p>
+                <p className="font-semibold text-white">{ESTADOS[current.estado].label}</p>
               </div>
             </div>
 
-            <div className="flex items-end justify-between border-t-2 border-dashed border-[#0b1d2e]/15 pt-4">
+            <div className="flex items-end justify-between border-t-2 border-dashed border-white/15 pt-4">
               <div>
-                <p className="text-[#0b1d2e]/50 text-sm">Custo estimado por m²</p>
-                <p className="text-lg font-semibold text-[#0b1d2e]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                <p className="text-white/50 text-sm">Custo estimado por m²</p>
+                <p className="text-lg font-semibold text-white" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                   {fmtBRL(precoM2)}
                 </p>
               </div>
               <div className="text-right">
-                <p className="text-[#0b1d2e]/50 text-sm">Custo total estimado</p>
+                <p className="text-white/50 text-sm">Custo total estimado</p>
                 <p className="text-3xl font-bold text-[#ff6b35]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                   {fmtBRL(total)}
                 </p>
@@ -585,19 +666,19 @@ export default function App() {
           </Panel>
 
           <Panel className="p-6">
-            <h3 className="text-sm font-bold text-[#0b1d2e] mb-4 tracking-wide" style={{ fontFamily: "'Oswald', sans-serif" }}>
+            <h3 className="text-sm font-bold text-white mb-4 tracking-wide" style={{ fontFamily: "'Oswald', sans-serif" }}>
               DETALHAMENTO POR ETAPA
             </h3>
             <div className="space-y-2.5">
               {breakdown.map((b) => (
                 <div key={b.key}>
                   <div className="flex justify-between text-sm mb-1">
-                    <span className="text-[#0b1d2e]/75">{b.label}</span>
-                    <span className="font-semibold text-[#0b1d2e]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+                    <span className="text-white/75">{b.label}</span>
+                    <span className="font-semibold text-white" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
                       {fmtBRL(b.valor)}
                     </span>
                   </div>
-                  <div className="h-2 bg-[#0b1d2e]/8">
+                  <div className="h-2 bg-white/10">
                     <div
                       className="h-full bg-[#ff6b35]"
                       style={{ width: `${(b.valor / maxVal) * 100}%` }}
@@ -606,12 +687,76 @@ export default function App() {
                 </div>
               ))}
             </div>
-            <p className="text-[11px] text-[#0b1d2e]/40 mt-5 leading-relaxed">
+            <p className="text-[11px] text-white/40 mt-5 leading-relaxed">
               * Valores estimados com base em médias de mercado, padrão construtivo,
               sistema construtivo e região. Não substitui orçamento detalhado de
               engenheiro/arquiteto responsável pela obra.
             </p>
           </Panel>
+
+          {current.lat != null && current.lng != null && (
+            <Panel className="p-6 mt-4">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-sm font-bold text-white tracking-wide flex items-center gap-2" style={{ fontFamily: "'Oswald', sans-serif" }}>
+                  <Store className="w-4 h-4 text-[#ff6b35]" /> LOJAS DE MATERIAL DE CONSTRUÇÃO PRÓXIMAS
+                </h3>
+                <button
+                  onClick={() => handleBuscarLojas(current.lat, current.lng, current.raioKm || 5)}
+                  disabled={lojasLoading}
+                  className={BTN_SECONDARY}
+                >
+                  {lojasLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Store className="w-3.5 h-3.5" />}
+                  {lojasLoading ? "buscando..." : "buscar lojas"}
+                </button>
+              </div>
+
+              <MapaLocalizacao
+                lat={current.lat}
+                lng={current.lng}
+                raioKm={current.raioKm || 5}
+                onSelecionar={() => {}}
+                lojas={lojas}
+              />
+
+              {lojasError && (
+                <div className="mt-3 flex items-center gap-2 text-sm text-red-300 bg-red-500/10 border border-red-500/30 px-3 py-2">
+                  <AlertTriangle className="w-4 h-4" /> {lojasError}
+                </div>
+              )}
+
+              {!lojasLoading && !lojasError && lojas.length === 0 && (
+                <p className="text-sm text-white/45 mt-3">
+                  Clique em "buscar lojas" para ver fornecedores num raio de {current.raioKm || 5} km,
+                  usando dados do OpenStreetMap.
+                </p>
+              )}
+
+              {lojas.length > 0 && (
+                <div className="mt-4 divide-y divide-white/10">
+                  {lojas.map((l) => (
+                    <div key={l.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-sm text-white truncate">{l.nome}</p>
+                        <p className="text-[11px] text-white/50 truncate">
+                          {l.tipo}{l.endereco ? ` — ${l.endereco}` : ""}
+                        </p>
+                      </div>
+                      <span
+                        className="text-xs font-semibold text-[#ff6b35] flex-shrink-0"
+                        style={{ fontFamily: "'JetBrains Mono', monospace" }}
+                      >
+                        {l.distanciaKm.toFixed(1)} km
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="text-[11px] text-white/40 mt-4 leading-relaxed">
+                * Dados de lojas via OpenStreetMap (Overpass API) — cobertura varia por região e
+                pode estar incompleta ou desatualizada.
+              </p>
+            </Panel>
+          )}
         </main>
       </div>
     );
